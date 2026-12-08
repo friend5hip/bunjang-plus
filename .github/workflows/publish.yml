@@ -1,0 +1,150 @@
+# Chrome Web Store API v2 자동 패키징 및 배포 워크플로우
+#
+# 필수 GitHub Repository Secrets (Settings -> Secrets and variables -> Actions):
+#   - CHROME_PUBLISHER_ID   : Chrome 웹 스토어 개발자 대시보드 Publisher ID
+#   - CHROME_CLIENT_ID      : Google Cloud OAuth 2.0 Client ID
+#   - CHROME_CLIENT_SECRET  : Google Cloud OAuth 2.0 Client Secret
+#   - CHROME_REFRESH_TOKEN  : OAuth 2.0 Refresh Token (scope: https://www.googleapis.com/auth/chromewebstore)
+#
+# 선택 GitHub Repository Secrets:
+#   - CHROME_EXTENSION_ID   : 확장 프로그램 ID (미설정 시 기본값 'npolmnblofafpkagpiokmipcopaafhnl' 사용)
+
+name: Build & Publish Chrome Extension
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      publish_to_cws:
+        description: 'Chrome 웹 스토어에 업로드/배포 실행'
+        type: boolean
+        default: true
+      auto_publish:
+        description: '업로드 후 즉시 심사 제출 (false 시 드래프트 업로드만 수행)'
+        type: boolean
+        default: true
+      create_release:
+        description: 'GitHub Release 생성 및 ZIP 첨부'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    name: Package & Publish
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Validate scripts & manifest version
+        id: meta
+        run: |
+          node --check content.js
+          node --check popup.js
+
+          VERSION=$(node -p "require('./manifest.json').version")
+          if [ -z "$VERSION" ]; then
+            echo "::error::manifest.json에서 version을 읽을 수 없습니다."
+            exit 1
+          fi
+
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            EXPECTED_TAG="v${VERSION}"
+            if [ "${GITHUB_REF_NAME}" != "${EXPECTED_TAG}" ]; then
+              echo "::error::Git 태그(${GITHUB_REF_NAME})와 manifest.json 버전(${EXPECTED_TAG})이 일치하지 않습니다."
+              exit 1
+            fi
+          fi
+
+          ARTIFACT_NAME="bunjang-plus-v${VERSION}"
+          ZIP_NAME="${ARTIFACT_NAME}.zip"
+          ZIP_PATH="dist/${ZIP_NAME}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "artifact_name=${ARTIFACT_NAME}" >> "$GITHUB_OUTPUT"
+          echo "zip_name=${ZIP_NAME}" >> "$GITHUB_OUTPUT"
+          echo "zip_path=${ZIP_PATH}" >> "$GITHUB_OUTPUT"
+
+      - name: Package extension ZIP
+        run: |
+          mkdir -p dist
+          zip -r "${{ steps.meta.outputs.zip_path }}" \
+            manifest.json \
+            content.js \
+            style.css \
+            popup.html \
+            popup.css \
+            popup.js \
+            bj-plus-16.png \
+            bj-plus-48.png \
+            bj-plus-128.png
+          unzip -l "${{ steps.meta.outputs.zip_path }}"
+
+      - name: Upload ZIP artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.meta.outputs.artifact_name }}
+          path: ${{ steps.meta.outputs.zip_path }}
+          if-no-files-found: error
+
+      - name: Create or update GitHub Release
+        if: github.ref_type == 'tag' || inputs.create_release == true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          ZIP_PATH: ${{ steps.meta.outputs.zip_path }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ZIP_PATH" --clobber
+          else
+            gh release create "$TAG" "$ZIP_PATH" \
+              --target "${GITHUB_SHA}" \
+              --title "$TAG" \
+              --generate-notes
+          fi
+
+      - name: Check Chrome Web Store secrets
+        id: cws_check
+        if: github.ref_type == 'tag' || inputs.publish_to_cws == true
+        env:
+          CHROME_PUBLISHER_ID: ${{ secrets.CHROME_PUBLISHER_ID }}
+          CHROME_CLIENT_ID: ${{ secrets.CHROME_CLIENT_ID }}
+          CHROME_CLIENT_SECRET: ${{ secrets.CHROME_CLIENT_SECRET }}
+          CHROME_REFRESH_TOKEN: ${{ secrets.CHROME_REFRESH_TOKEN }}
+        run: |
+          MISSING=()
+          [ -z "$CHROME_PUBLISHER_ID" ] && MISSING+=("CHROME_PUBLISHER_ID")
+          [ -z "$CHROME_CLIENT_ID" ] && MISSING+=("CHROME_CLIENT_ID")
+          [ -z "$CHROME_CLIENT_SECRET" ] && MISSING+=("CHROME_CLIENT_SECRET")
+          [ -z "$CHROME_REFRESH_TOKEN" ] && MISSING+=("CHROME_REFRESH_TOKEN")
+
+          if [ ${#MISSING[@]} -gt 0 ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            MSG="Chrome Web Store 배포 시크릿이 설정되지 않았습니다: ${MISSING[*]}"
+            if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+              echo "::error::${MSG}"
+              exit 1
+            else
+              echo "::warning::${MSG} (ZIP 패키지 및 GitHub Release만 완료합니다.)"
+            fi
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload & publish to Chrome Web Store (API v2)
+        if: steps.cws_check.outputs.ready == 'true'
+        uses: mnao305/chrome-extension-upload@v7.0.0
+        with:
+          file-path: ${{ steps.meta.outputs.zip_path }}
+          extension-id: ${{ secrets.CHROME_EXTENSION_ID || 'npolmnblofafpkagpiokmipcopaafhnl' }}
+          publisher-id: ${{ secrets.CHROME_PUBLISHER_ID }}
+          client-id: ${{ secrets.CHROME_CLIENT_ID }}
+          client-secret: ${{ secrets.CHROME_CLIENT_SECRET }}
+          refresh-token: ${{ secrets.CHROME_REFRESH_TOKEN }}
+          publish: ${{ github.event_name != 'workflow_dispatch' || inputs.auto_publish }}
