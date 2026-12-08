@@ -200,11 +200,12 @@ function injectPriceBadges(card, originalPrice, product) {
             b.appendChild(l);
         });
 
-        const p = document.createElement('span');
-        p.className = 'bj-price';
-        p.textContent = ` ${priceText}`;
-
-        b.appendChild(p);
+        if (priceText) {
+            const p = document.createElement('span');
+            p.className = 'bj-price';
+            p.textContent = ` ${priceText}`;
+            b.appendChild(p);
+        }
         return b;
     };
 
@@ -212,9 +213,7 @@ function injectPriceBadges(card, originalPrice, product) {
     const isFree = product.trade?.freeShipping || false;
 
     if (isFree) {
-        const label = userSettings.showTotalFixedPrice ? '' : '무료배송';
-        const price = userSettings.showTotalFixedPrice ? formatPrice(originalPrice) : '';
-        wrapper.appendChild(createBadge('free-shipping', label, price));
+        wrapper.appendChild(createBadge('free-shipping', '무료배송', ''));
     } else {
         if (specs.DEFAULT && specs.DEFAULT.fee > 0) {
             wrapper.appendChild(createBadge('normal-shipping', '일반', getPriceText(specs.DEFAULT.fee, originalPrice)));

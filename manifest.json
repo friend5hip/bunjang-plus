@@ -1,7 +1,7 @@
 {
     "manifest_version": 3,
     "name": "번개장터 플러스",
-    "version": "1.1.0",
+    "version": "1.1.1",
     "description": "상품 미리보기 시 배송비 가격/배송비 포함 가격 표시 및 광고 차단 기능을 제공합니다.",
     "icons": {
         "16": "bj-plus-16.png",
